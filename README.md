@@ -147,8 +147,8 @@ All by environment variable.
   database itself. The database, key and backups are created readable by their owner only.
 - `/healthz` needs no sign-in (for container health checks) and reports the number of recipes.
 
-How to report a security problem: use **Report a vulnerability** under this repository's Security tab on
-GitHub, which sends a private report to the maintainers. Please do not open a public issue for it.
+How to report a security problem: use **Report a vulnerability** under this repository's **Security and
+quality** tab on GitHub, which sends a private report to the maintainers. Please do not open a public issue for it.
 
 ## Backups
 
