@@ -25,9 +25,11 @@ from . import config
 log = logging.getLogger(__name__)
 _JWKS: dict = {"keys": None, "fetched": 0.0, "failed": 0.0, "fetching": False}
 _JWKS_TTL = 6 * 3600
-_JWKS_BACKOFF = 60          # after a failed download, don't try again for this long
+_JWKS_BACKOFF = 60          # after a failed download, don't try again for this long...
+_JWKS_BACKOFF_EMPTY = 3     # ...unless there are no keys at all (just started): nothing works until one succeeds
 _LEEWAY = 60
 _lock = threading.Lock()
+_downloaded = threading.Condition(_lock)
 
 
 _FORCED = 0.0     # when an unknown key id last forced a refresh
@@ -37,10 +39,15 @@ _LOG_MAX = 1_000_000
 def _jwks(force: bool = False) -> list[dict]:
     """The team's signing keys. The last good set is kept on any failure, and a failed download is not tried
     again for a minute. The download happens outside the lock and one at a time: other requests go on with
-    the keys we have instead of waiting for it."""
+    the keys we have instead of waiting for it. With no keys at all (the app has just started) there is
+    nothing to go on with, so a request waits for the download under way, and a failed one is tried again
+    after a few seconds: a server that starts before its network is up must not stay shut for a minute."""
     with _lock:
+        if _JWKS["keys"] is None and _JWKS.get("fetching"):
+            _downloaded.wait_for(lambda: not _JWKS.get("fetching"), timeout=12)
+        backoff = _JWKS_BACKOFF_EMPTY if _JWKS["keys"] is None else _JWKS_BACKOFF
         stale = force or _JWKS["keys"] is None or time.time() - _JWKS["fetched"] > _JWKS_TTL
-        fetch = stale and not _JWKS.get("fetching") and time.time() - _JWKS.get("failed", 0.0) > _JWKS_BACKOFF
+        fetch = stale and not _JWKS.get("fetching") and time.time() - _JWKS.get("failed", 0.0) > backoff
         if fetch:
             _JWKS["fetching"] = True
     if fetch:
@@ -55,6 +62,7 @@ def _jwks(force: bool = False) -> list[dict]:
         finally:
             with _lock:
                 _JWKS["fetching"] = False
+                _downloaded.notify_all()
     keys = _JWKS["keys"]
     if keys is None:
         raise HTTPException(503, "identity provider unavailable")

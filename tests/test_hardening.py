@@ -394,6 +394,43 @@ def test_a_failed_key_download_is_not_tried_again_at_once(client, monkeypatch):
     assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 503       # no keys at all: closed
 
 
+def test_just_started_with_no_keys_yet(client, monkeypatch):
+    """No signing keys at all (the app has just started): requests wait for the download under way instead of
+    being refused, and one failed download does not shut the app for a minute."""
+    import threading
+    good = auth._JWKS["keys"]
+
+    class Answer:
+        def json(self):
+            return {"keys": good}
+
+    def slow(*a, **kw):
+        time.sleep(0.5)
+        return Answer()
+    monkeypatch.setattr(auth, "_JWKS", {"keys": None, "fetched": 0.0, "failed": 0.0, "fetching": False})
+    monkeypatch.setattr(auth.httpx, "get", slow)
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code)) for _ in range(4)]
+    for t in threads:
+        t.start(); time.sleep(0.05)
+    [t.join() for t in threads]
+    assert out == [200] * 4
+    # the first download fails (the network was not up yet); a few seconds later the next request tries again
+    calls = []
+
+    def down(*a, **kw):
+        calls.append(1)
+        raise auth.httpx.ConnectError("no route")
+    monkeypatch.setattr(auth, "_JWKS", {"keys": None, "fetched": 0.0, "failed": 0.0, "fetching": False})
+    monkeypatch.setattr(auth.httpx, "get", down)
+    for _ in range(3):
+        assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 503
+    assert len(calls) == 1                                              # not hammered meanwhile
+    auth._JWKS["failed"] = time.time() - auth._JWKS_BACKOFF_EMPTY - 1
+    monkeypatch.setattr(auth.httpx, "get", lambda *a, **kw: Answer())
+    assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 200
+
+
 def test_auth_log_stays_small(client, monkeypatch):
     log = config.DATA_DIR / "logs" / "auth.log"
     if log.exists(): log.unlink()
