@@ -1,0 +1,46 @@
+# Forkr with Docker. Copy to compose.yaml, adjust, then: docker compose up -d
+# No image build: the stock Python image runs deploy/entrypoint.sh, which builds a virtualenv under ./data
+# on first start (2 to 4 minutes, needs internet) and applies database migrations on every start.
+services:
+  forkr:
+    image: python:3.12-slim
+    command: ["/bin/sh", "/src/deploy/entrypoint.sh"]
+    working_dir: /src                 # so "docker compose exec forkr … scripts/…" finds the scripts
+    restart: unless-stopped
+    environment:
+      TZ: America/New_York            # your timezone: decides what "today" is for the plan and grocery list
+      FORKR_DATA: /data
+      FORKR_SRC: /src
+      NLTK_DATA: /data/nltk_data       # word lists for reading ingredient lines, downloaded once on first use
+      PYTHONUNBUFFERED: "1"
+      FORKR_NAME: "Our kitchen"
+      # FORKR_APP_NAME: "Forkr"       # rename the app itself (title, home-screen name); icons: data/brand/*.png
+      FORKR_OPEN_PROFILES: "any"      # who may create a profile at first login: a number, 0 for nobody, or "any"
+
+      FORKR_PUBLIC_HOST: localhost    # the host name people type in the browser; other names are refused
+
+      # --- Who can get in (see README.md). Nothing is open by default. -------------------------------
+      # A) The app's own sign-in page. After the first start, make a login for each person:
+      #      docker compose exec forkr /data/venv/bin/python scripts/manage_logins.py add yourname
+      FORKR_AUTH: password
+      # B) A public hostname behind Cloudflare Tunnel + Cloudflare Access (free for small teams).
+      # FORKR_AUTH: access
+      # FORKR_ACCESS_TEAM: yourteam          # from https://yourteam.cloudflareaccess.com
+      # FORKR_ACCESS_AUD: "<the Access application's audience tag>"
+
+      # Optional, and off for a reason: a FlareSolverr instance as a fallback for recipe sites that block
+      # plain fetches. It opens the page being imported in a real browser, so only point this at a
+      # FlareSolverr that sits on a network with nothing else to reach.
+      # FORKR_FLARESOLVERR: http://flaresolverr:8191
+    ports:
+      - "127.0.0.1:8000:8000"         # loopback only; put HTTPS in front (Tailscale Serve, Caddy, a tunnel)
+    mem_limit: 768m
+    volumes:
+      - ./:/src:ro
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "/data/venv/bin/python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).status == 200 else 1)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 300s
+      retries: 3

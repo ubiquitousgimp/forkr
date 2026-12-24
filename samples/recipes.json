@@ -1,0 +1,56 @@
+[
+  {
+    "title": "Charred Leek and White Bean Toasts",
+    "description": "Soft, smoky leeks over mashed beans. A made-up sample recipe: delete it whenever you like.",
+    "author": "Sample kitchen",
+    "prep_min": 10, "cook_min": 20, "total_min": 30, "servings": 2, "yield_text": "2 servings",
+    "ingredients": ["2 large leeks, halved lengthwise and rinsed", "30 g olive oil", "400 g cooked white beans, drained", "1 clove garlic, grated", "15 g lemon juice", "4 thick slices sourdough bread", "5 g flaky salt", "1 pinch chili flakes"],
+    "instructions": ["Heat a heavy pan over medium-high heat. Rub the leeks with half the oil and cook cut side down until deeply browned, about 8 minutes, then turn, cover and cook until soft, 8 minutes more.", "Mash the beans with the garlic, lemon juice and remaining oil until rough but spreadable. Season with salt.", "Toast the bread. Spread with the beans, slice the leeks and pile them on top, and finish with flaky salt and chili flakes."],
+    "tags": ["sample", "vegetarian", "quick"], "cuisine": null
+  },
+  {
+    "title": "Weeknight Tomato Rice with Fried Eggs",
+    "description": "One pot of tomato-stained rice, an egg on top. A made-up sample recipe.",
+    "author": "Sample kitchen",
+    "prep_min": 5, "cook_min": 25, "total_min": 30, "servings": 4, "yield_text": "4 servings",
+    "ingredients": ["300 g long-grain rice, rinsed", "400 g canned crushed tomatoes", "1 yellow onion, finely chopped", "2 cloves garlic, sliced", "25 g butter", "350 g water", "8 g salt", "4 eggs", "15 g neutral oil", "10 g chopped parsley"],
+    "instructions": ["Melt the butter in a pot over medium heat. Cook the onion until soft, 5 minutes, then add the garlic for 1 minute.", "Stir in the rice, tomatoes, water and salt. Bring to a boil, cover, turn the heat to low and cook 16 minutes. Rest off the heat, covered, 5 minutes.", "Fry the eggs in the oil until the edges are crisp. Fluff the rice, top each bowl with an egg and scatter with parsley."],
+    "tags": ["sample", "weeknight", "one pot", "vegetarian"], "cuisine": null
+  },
+  {
+    "title": "Sheet-Pan Mustard Chicken with Cabbage",
+    "description": "Chicken thighs roast on top of cabbage wedges, which catch the juices. A made-up sample recipe.",
+    "author": "Sample kitchen",
+    "prep_min": 10, "cook_min": 35, "total_min": 45, "servings": 4, "yield_text": "4 servings",
+    "ingredients": ["800 g bone-in chicken thighs", "40 g whole-grain mustard", "20 g honey", "30 g olive oil", "1 small green cabbage (about 900 g), cut into 8 wedges", "10 g salt", "2 g black pepper", "15 g apple cider vinegar"],
+    "instructions": ["Heat the oven to 220 C. Stir together the mustard, honey, half the oil, half the salt and the pepper, and coat the chicken with it.", "Toss the cabbage wedges with the remaining oil and salt on a sheet pan. Set the chicken on top, skin side up.", "Roast until the chicken reaches 75 C at the bone and the cabbage edges are dark, about 35 minutes. Sprinkle the cabbage with the vinegar and serve from the pan."],
+    "tags": ["sample", "poultry", "weeknight"], "cuisine": null
+  },
+  {
+    "title": "Cold Sesame Cucumber Noodles",
+    "description": "A no-cook sauce and smashed cucumbers for a hot evening. A made-up sample recipe.",
+    "author": "Sample kitchen",
+    "prep_min": 15, "cook_min": 5, "total_min": 20, "servings": 2, "yield_text": "2 servings",
+    "ingredients": ["200 g dried wheat noodles", "2 small cucumbers, smashed and torn", "40 g tahini", "20 g soy sauce", "15 g rice vinegar", "10 g toasted sesame oil", "5 g sugar", "30 g cold water", "2 scallions, thinly sliced", "10 g toasted sesame seeds"],
+    "instructions": ["Cook the noodles according to the package, then rinse under cold water until chilled and drain well.", "Whisk the tahini, soy sauce, vinegar, sesame oil, sugar and water into a smooth sauce.", "Toss the noodles and cucumbers with the sauce. Top with scallions and sesame seeds."],
+    "tags": ["sample", "quick", "vegetarian", "pastas"], "cuisine": null
+  },
+  {
+    "title": "Brown Butter Oat Cookies",
+    "description": "Chewy in the middle, crisp at the edge. A made-up sample recipe.",
+    "author": "Sample kitchen",
+    "prep_min": 20, "cook_min": 12, "total_min": 32, "servings": 18, "yield_text": "18 cookies",
+    "ingredients": ["170 g unsalted butter", "150 g brown sugar", "50 g granulated sugar", "1 egg", "5 g vanilla extract", "140 g all-purpose flour", "150 g rolled oats", "4 g baking soda", "4 g salt", "100 g dark chocolate, chopped"],
+    "instructions": ["Cook the butter in a small pan over medium heat, swirling, until it smells nutty and the solids are brown, about 6 minutes. Pour into a bowl and cool 10 minutes.", "Whisk in both sugars, then the egg and vanilla. Fold in the flour, oats, baking soda and salt, then the chocolate.", "Heat the oven to 180 C. Scoop 40 g balls onto lined trays, well apart, and bake until the edges are set and the centers still look soft, 11 to 12 minutes. Cool on the tray."],
+    "tags": ["sample", "dessert"], "cuisine": null
+  },
+  {
+    "title": "Green Lentil Soup with Lemon",
+    "description": "A plain pot of lentils made bright at the end. A made-up sample recipe.",
+    "author": "Sample kitchen",
+    "prep_min": 10, "cook_min": 35, "total_min": 45, "servings": 4, "yield_text": "4 servings",
+    "ingredients": ["250 g green lentils, rinsed", "1 yellow onion, chopped", "2 carrots, diced", "2 stalks celery, diced", "30 g olive oil", "3 g ground cumin", "1200 g water", "10 g salt", "100 g baby spinach", "30 g lemon juice"],
+    "instructions": ["Warm the oil in a large pot over medium heat. Cook the onion, carrots and celery until soft, 8 minutes. Stir in the cumin.", "Add the lentils, water and salt. Bring to a boil, then simmer partly covered until the lentils are tender, 25 to 30 minutes.", "Stir in the spinach until wilted, then the lemon juice. Taste and add salt if it needs it."],
+    "tags": ["sample", "easy", "vegetarian", "one pot"], "cuisine": null
+  }
+]

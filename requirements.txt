@@ -1,0 +1,12 @@
+fastapi==0.141.1
+starlette==1.11.2      # pinned on purpose: the sign-in gate relies on its handling of odd Host headers
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+Pillow==12.3.0
+recipe-scrapers==15.5.1
+extruct==0.18.0
+ingredient-parser-nlp==2.0.0
+python-multipart==0.0.20
+sse-starlette==2.2.1
+reportlab==4.2.5
+PyJWT[crypto]==2.15.1

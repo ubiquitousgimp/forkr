@@ -1,0 +1,16 @@
+{
+  "name": "__APP__",
+  "short_name": "__APP__",
+  "description": "Swipe, match, plan, shop.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#111318",
+  "theme_color": "#111318",
+  "icons": [
+    { "src": "/icons/icon-192.png?v=__V__", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png?v=__V__", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512-maskable.png?v=__V__", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
