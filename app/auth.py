@@ -11,19 +11,23 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 
 import httpx
 import jwt
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import config
 
 log = logging.getLogger(__name__)
-_JWKS: dict = {"keys": None, "fetched": 0.0}
+_JWKS: dict = {"keys": None, "fetched": 0.0, "failed": 0.0, "fetching": False}
 _JWKS_TTL = 6 * 3600
+_JWKS_BACKOFF = 60          # after a failed download, don't try again for this long
 _LEEWAY = 60
+_lock = threading.Lock()
 
 
 _FORCED = 0.0     # when an unknown key id last forced a refresh
@@ -31,17 +35,30 @@ _LOG_MAX = 1_000_000
 
 
 def _jwks(force: bool = False) -> list[dict]:
-    if force or _JWKS["keys"] is None or time.time() - _JWKS["fetched"] > _JWKS_TTL:
-        url = f"https://{config.ACCESS_TEAM}.cloudflareaccess.com/cdn-cgi/access/certs"
+    """The team's signing keys. The last good set is kept on any failure, and a failed download is not tried
+    again for a minute. The download happens outside the lock and one at a time: other requests go on with
+    the keys we have instead of waiting for it."""
+    with _lock:
+        stale = force or _JWKS["keys"] is None or time.time() - _JWKS["fetched"] > _JWKS_TTL
+        fetch = stale and not _JWKS.get("fetching") and time.time() - _JWKS.get("failed", 0.0) > _JWKS_BACKOFF
+        if fetch:
+            _JWKS["fetching"] = True
+    if fetch:
         try:
-            keys = httpx.get(url, timeout=10).json()["keys"]
-            _JWKS.update(keys=keys, fetched=time.time())
-        except Exception as exc:  # keep the last good set if the fetch fails, and wait a minute before trying again
+            keys = httpx.get(f"https://{config.ACCESS_TEAM}.cloudflareaccess.com/cdn-cgi/access/certs", timeout=10).json()["keys"]
+            with _lock:
+                _JWKS.update(keys=keys, fetched=time.time(), failed=0.0)
+        except Exception as exc:
+            with _lock:
+                _JWKS["failed"] = time.time()
             log.warning("Access JWKS refresh failed: %s", exc)
-            if _JWKS["keys"] is None:
-                raise HTTPException(503, "identity provider unavailable")
-            _JWKS["fetched"] = time.time() - _JWKS_TTL + 60
-    return _JWKS["keys"]
+        finally:
+            with _lock:
+                _JWKS["fetching"] = False
+    keys = _JWKS["keys"]
+    if keys is None:
+        raise HTTPException(503, "identity provider unavailable")
+    return keys
 
 
 def verify_access_jwt(token: str) -> dict:
@@ -52,15 +69,14 @@ def verify_access_jwt(token: str) -> dict:
     for attempt in (0, 1):
         try:
             header = jwt.get_unverified_header(token)
-            key = next((k for k in _jwks() if k.get("kid") == header.get("kid")), None)
+            key = next((k for k in _jwks(force=attempt == 1) if k.get("kid") == header.get("kid")), None)
             if key is None:
                 raise jwt.InvalidKeyError("unknown kid")
             return jwt.decode(token, jwt.PyJWK(key).key, algorithms=["RS256"], audience=config.ACCESS_AUD, leeway=_LEEWAY)
         except jwt.InvalidKeyError:
             if attempt == 0 and time.time() - _FORCED > 60:
                 _FORCED = time.time()
-                _jwks(force=True)
-                continue
+                continue  # one rate-limited refresh for a rotated key; the keys we have stay usable meanwhile
             raise HTTPException(401, "unrecognised signing key")
         except jwt.ExpiredSignatureError:
             raise HTTPException(401, "session expired")
@@ -139,8 +155,12 @@ class AccessGate(BaseHTTPMiddleware):
                 return await call_next(request)
             name = logins.session_name(db.conn(), request.cookies.get(logins.COOKIE))
             if name is None:
-                if path.startswith("/api/") or request.method not in ("GET", "HEAD"):
-                    return JSONResponse({"detail": "no identity: sign in at /login"}, status_code=401)
+                # Only the app's one page is sent to the sign-in page. Every other address gets a plain 401:
+                # redirected there, the sign-in page would come back as that script's, photo's or style
+                # sheet's "content", and a service worker would save it under that address. (Going by the
+                # address, not by Sec-Fetch-Dest: a service worker passing a page load on does not send it.)
+                if path != "/" or request.method not in ("GET", "HEAD"):
+                    return JSONResponse({"detail": "no identity: sign in at /login"}, status_code=401, headers={"Cache-Control": "no-store"})
                 return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
             request.state.access_email = logins.identity(name)
             return await call_next(request)
@@ -152,7 +172,7 @@ class AccessGate(BaseHTTPMiddleware):
             from fastapi.responses import JSONResponse
             return JSONResponse({"detail": "no identity: open this app via https://" + config.PUBLIC_HOST}, status_code=401)
         try:
-            claims = verify_access_jwt(token)
+            claims = await run_in_threadpool(verify_access_jwt, token)   # may download the team's keys: never on the event loop
         except HTTPException as exc:
             from fastapi.responses import JSONResponse
             _log_reject(request, token, exc.detail)

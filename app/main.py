@@ -1,6 +1,7 @@
 """Forkr: FastAPI application entry point."""
 from __future__ import annotations
 
+import asyncio
 import os
 import logging
 import mimetypes
@@ -182,18 +183,31 @@ async def login(request: Request):
     clean = logins.clean_name(name) or ""
     quiet = {"Cache-Control": "no-store"}
     key = logins.bucket(clean, request.cookies.get(logins.DEVICE))
-    state, wait = logins.begin(key)
+    for _ in range(8):              # a full house usually clears within a moment: wait up to two seconds for a turn
+        state, wait = logins.begin(key)
+        if state != "busy":
+            break
+        await asyncio.sleep(0.25)
     if state == "wait":
         return HTMLResponse(logins.page(f"Too many wrong tries. Wait {max(1, round(wait / 60))} min and try again.", clean),
                             status_code=429, headers={**quiet, "Retry-After": str(wait)})
     if state == "busy":
         return HTMLResponse(logins.page("Busy right now. Try again in a moment.", clean), status_code=503, headers={**quiet, "Retry-After": str(wait)})
-    who = await run_in_threadpool(lambda: logins.sign_in(db.conn(), name, password, key))   # hashing is slow on purpose
-    if who is None:
+    def attempt():
+        try:
+            conn = db.conn()
+        except BaseException:
+            logins.cancel(key)      # the try never reached a password check: give its slot back
+            raise
+        return logins.sign_in(conn, name, password, key)
+    found = await run_in_threadpool(attempt)   # hashing is slow on purpose
+    if found is None:
         return HTMLResponse(logins.page("Wrong name or password.", clean), status_code=401, headers=quiet)
+    who, epoch = found
     resp = RedirectResponse("/", status_code=303, headers=quiet)
-    secure = request.url.scheme == "https"
-    resp.set_cookie(logins.COOKIE, logins.new_session(db.conn(), who), max_age=config.SESSION_DAYS * 86400, path="/",
+    # https as the proxy reports it, or as the browser itself says in Origin (a proxy that forgot X-Forwarded-Proto)
+    secure = request.url.scheme == "https" or request.headers.get("origin", "").lower().startswith("https://")
+    resp.set_cookie(logins.COOKIE, logins.new_session(who, epoch), max_age=config.SESSION_DAYS * 86400, path="/",
                     httponly=True, samesite="lax", secure=secure)
     if logins.bucket(who, request.cookies.get(logins.DEVICE)) == who:        # first sign-in from this browser
         resp.set_cookie(logins.DEVICE, logins.new_device(who), max_age=365 * 86400, path="/", httponly=True, samesite="lax", secure=secure)
@@ -203,6 +217,9 @@ async def login(request: Request):
 @app.post("/api/logout", include_in_schema=False)
 def logout():
     _password_mode()
+    # What this browser saved for offline use is dropped by the page's own Sign out button before it posts
+    # here, and by the service worker at the first refused request. (Not with a Clear-Site-Data header: in
+    # Chrome that unregisters the worker mid-request, the page reloads itself and the sign-out is lost.)
     resp = RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
     resp.delete_cookie(logins.COOKIE, path="/")
     return resp

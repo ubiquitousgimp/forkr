@@ -25,7 +25,7 @@ MIN_LENGTH = 10
 MAX_LENGTH = 256                       # a cap, so nobody can make the server hash megabytes
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 _N, _R, _P = 2 ** 15, 8, 1             # scrypt cost: about 32 MB and tens of milliseconds per check
-_KEY: dict = {"path": None, "key": None}
+_KEY: dict = {"path": None, "key": None, "stamp": None}
 
 
 def clean_name(name: str) -> str | None:
@@ -80,10 +80,14 @@ _DUMMY = hash_password("x" * MIN_LENGTH)   # checked for names that do not exist
 
 WINDOW = 15 * 60
 PER_NAME = 5          # wrong passwords for one name within WINDOW before that name is paused
-HASHES_AT_ONCE = 3    # about 32 MB each
+HASHES_AT_ONCE = 4    # about 32 MB each
+KEPT_FOR_KNOWN = 1    # of those, kept free for browsers that have signed in here before (see bucket())
+GHOSTS_MAX = 50_000   # made-up names remembered at once; hashing speed keeps a sweep well under this
 _lock = threading.Lock()
+_key_lock = threading.Lock()
 _failures: dict[str, list[float]] = {}     # names that exist: never dropped early
-_ghosts: dict[str, list[float]] = {}       # names that do not: counted the same from outside, but droppable
+_ghosts: dict[str, list[float]] = {}       # names that do not: counted the same, dropped once their tries are old
+_ghosts_swept = 0.0
 _pending: dict[str, int] = {}
 _hashing = 0
 
@@ -98,9 +102,14 @@ def bucket(name: str, device: str | None = None) -> str:
         who, ident, sig = rest.rsplit(".", 2)
         if version == "d1" and who == name and len(device) < 200 and hmac.compare_digest(sig, _sign(f"device:{who}.{ident}")):
             return f"{name}|{ident}"
-    except ValueError:
+    except (ValueError, TypeError):      # TypeError: a cookie with non-ASCII text in it
         pass
     return name
+
+
+def known(key: str) -> bool:
+    """True for a bucket() of a browser that holds a valid device cookie."""
+    return "|" in key
 
 
 def new_device(name: str) -> str:
@@ -118,67 +127,108 @@ def begin(key: str) -> tuple[str, int]:
         mine[:] = [t for t in mine if now - t < WINDOW]
         if len(mine) + _pending.get(key, 0) >= PER_NAME:
             return "wait", (int(WINDOW - (now - mine[0])) + 1) if mine else 5
-        if _hashing >= HASHES_AT_ONCE:
+        # A flood of made-up sign-ins can fill the hashing slots, so one is kept back for browsers that
+        # have signed in here before: strangers cannot answer "busy" to the household's own phones.
+        if _hashing >= HASHES_AT_ONCE - (0 if known(key) else KEPT_FOR_KNOWN):
             return "busy", 2
         _pending[key] = _pending.get(key, 0) + 1
         _hashing += 1
     return "ok", 0
 
 
-def finish(key: str, ok: bool, exists: bool) -> None:
+def _release(key: str) -> None:
     global _hashing
+    _hashing = max(0, _hashing - 1)
+    left = _pending.get(key, 1) - 1
+    if left > 0:
+        _pending[key] = left
+    else:
+        _pending.pop(key, None)
+
+
+def cancel(key: str) -> None:
+    """Give back a try that begin() reserved but that never reached a password check (a database error)."""
     with _lock:
-        _hashing = max(0, _hashing - 1)
-        left = _pending.get(key, 1) - 1
-        if left > 0:
-            _pending[key] = left
-        else:
-            _pending.pop(key, None)
+        _release(key)
+
+
+def finish(key: str, ok: bool, exists: bool) -> None:
+    global _ghosts_swept
+    now = time.time()
+    with _lock:
+        _release(key)
         if ok:
             _failures.pop(key, None)
             return
-        if not exists and len(_ghosts) > 2000:      # a sweep over made-up names must not grow this without limit
+        if not exists and len(_ghosts) > 2000 and now - _ghosts_swept > 60:
+            # A sweep over made-up names must not grow this without limit. Only tries that are too old to
+            # count go, so a made-up name stays paused exactly as long as a real one would.
+            _ghosts_swept = now
+            for k in [k for k, v in _ghosts.items() if not v or now - v[-1] >= WINDOW]:
+                del _ghosts[k]
+        if not exists and len(_ghosts) >= GHOSTS_MAX:
             _ghosts.clear()
-        (_failures if exists else _ghosts).setdefault(key, []).append(time.time())
+        (_failures if exists else _ghosts).setdefault(key, []).append(now)
 
 
 def forget_failures() -> None:
     """For tests."""
-    global _hashing
+    global _hashing, _ghosts_swept
     with _lock:
-        _failures.clear(); _ghosts.clear(); _pending.clear(); _hashing = 0
+        _failures.clear(); _ghosts.clear(); _pending.clear(); _hashing = 0; _ghosts_swept = 0.0
 
 
-def sign_in(conn: sqlite3.Connection, name: str, password: str, key: str) -> str | None:
-    """The login's name if the password is right, else None. Only after begin(key) said "ok"."""
+def sign_in(conn: sqlite3.Connection, name: str, password: str, key: str) -> tuple[str, int] | None:
+    """(the login's name, its session number) if the password is right, else None. Only after begin(key)
+    said "ok". The session number comes from the same row as the hash that was checked: if the password is
+    changed while this runs, the cookie made from the answer is already dead."""
     row = None
     ok = False
     try:
         name = clean_name(name) or ""
-        row = conn.execute("SELECT name, password_hash FROM logins WHERE name = ?", (name,)).fetchone() if name else None
+        row = conn.execute("SELECT name, password_hash, session_epoch FROM logins WHERE name = ?", (name,)).fetchone() if name else None
         ok = check_password(password or "", row["password_hash"] if row else _DUMMY) and row is not None
     finally:
         finish(key, ok, row is not None)
-    return row["name"] if ok else None
+    return (row["name"], row["session_epoch"]) if ok else None
 
 
 # --- sessions ----------------------------------------------------------------------------------------
 
+def _stamp(path) -> tuple | None:
+    try:
+        st = os.stat(path)
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
 def _key() -> bytes:
-    """The secret that signs session cookies: made on first use, kept in the data folder, never exported."""
+    """The secret that signs session cookies: made on first use, kept in the data folder, never exported.
+    The file is looked at on every use, so deleting or replacing it signs everyone out at once."""
     path = config.DATA_DIR / "session.key"
-    if _KEY["path"] != path or _KEY["key"] is None:
-        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(secrets.token_bytes(32))
-        except FileExistsError:
-            pass
-        key = path.read_bytes()
-        if len(key) < 32:
-            raise RuntimeError(f"{path} is damaged: delete it (everyone signs in again)")
-        _KEY.update(path=path, key=key)
+    stamp = _stamp(path)
+    if _KEY["path"] != path or _KEY["key"] is None or stamp is None or _KEY["stamp"] != stamp:
+        with _key_lock:
+            if stamp is None:
+                # Written in full under another name and then linked into place: a second thread or process
+                # either sees the whole key or no file, and only one of them wins the name.
+                config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(f".session.key.{os.getpid()}.{secrets.token_hex(4)}")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(secrets.token_bytes(32))
+                    try:
+                        os.link(tmp, path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    os.unlink(tmp)
+            key = path.read_bytes()
+            if len(key) < 32:
+                raise RuntimeError(f"{path} is damaged: delete it (everyone signs in again)")
+            _KEY.update(path=path, key=key, stamp=_stamp(path))
     return _KEY["key"]
 
 
@@ -186,10 +236,15 @@ def _sign(body: str) -> str:
     return _b64(hmac.new(_key(), body.encode(), hashlib.sha256).digest())
 
 
-def new_session(conn: sqlite3.Connection, name: str) -> str:
-    epoch = conn.execute("SELECT session_epoch FROM logins WHERE name = ?", (name,)).fetchone()["session_epoch"]
+def new_session(name: str, epoch: int) -> str:
+    """A session cookie for a login, from what sign_in() returned."""
     body = f"v1.{name}.{epoch}.{int(time.time())}"
     return f"{body}.{_sign(body)}"
+
+
+def epoch_of(conn: sqlite3.Connection, name: str) -> int | None:
+    row = conn.execute("SELECT session_epoch FROM logins WHERE name = ?", (name,)).fetchone()
+    return row["session_epoch"] if row else None
 
 
 def session_name(conn: sqlite3.Connection, token: str | None) -> str | None:
@@ -260,7 +315,7 @@ def page(message: str = "", name: str = "", none_yet: bool = False) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">
-<title>Sign in · {app}</title>
+<title>Sign in · {app}</title><link rel="icon" href="data:,">
 <style>
   body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
          font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: Canvas; color: CanvasText; }}

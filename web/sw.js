@@ -7,8 +7,20 @@ const SHELL = [
   '/vendor/htm-preact-standalone.module.js?v=__V__',
   '/icons/icon-192.png?v=__V__', '/icons/icon-512.png?v=__V__',
 ];
+// Only the server's own answer for the address asked is ever saved. A response that was redirected is the
+// sign-in page standing in for something else (the session ended), and must never be kept under that name.
+const keepable = (r) => r.ok && r.type === 'basic' && !r.redirected;
+// Signed out: a 401, or the page being sent to the sign-in page (a page load that is being redirected
+// arrives here as an 'opaqueredirect'; the app's own page never redirects while signed in).
+const signedOut = (r) => r.status === 401 || r.type === 'opaqueredirect' || (r.redirected && new URL(r.url).pathname === '/login');
+// What was saved for offline use belongs to whoever was signed in: recipes, plan, lists and photos.
+const forgetPrivate = () => Promise.all(['forkr-api', 'forkr-img'].map((k) => caches.delete(k))).catch(() => {});
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // Not addAll(): it would follow a redirect and save the sign-in page as the app's own files.
+  e.waitUntil(caches.open(VERSION).then((c) => Promise.all(SHELL.map((u) => fetch(u, { credentials: 'same-origin' }).then((r) => {
+    if (!keepable(r)) throw new Error('not installable while signed out: ' + u);
+    return c.put(u, r);
+  })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   // Keep this shell version plus the unversioned image/API caches; everything else (old shells) goes.
@@ -22,7 +34,8 @@ self.addEventListener('fetch', (e) => {
     // network first; fall back to the last cached copy (grocery list, plan) when offline
     if (url.pathname.startsWith('/api/events') || url.pathname.startsWith('/api/export/') || url.pathname.startsWith('/api/upstream/thumb/') || url.pathname.endsWith('/pdf') || url.pathname.endsWith('/export')) return;
     e.respondWith(fetch(e.request).then((r) => {
-      if (r.ok && r.type === 'basic') { const copy = r.clone(); e.waitUntil(caches.open('forkr-api').then((c) => c.put(e.request, copy))); }
+      if (signedOut(r)) return forgetPrivate().then(() => r);
+      if (keepable(r)) { const copy = r.clone(); e.waitUntil(caches.open('forkr-api').then((c) => c.put(e.request, copy))); }
       return r;
     }).catch(() => caches.match(e.request)));
     return;
@@ -33,7 +46,8 @@ self.addEventListener('fetch', (e) => {
     // Safari's Cache Storage writes are slow and serialised, and awaiting them made every photo take
     // ~250 ms (a Library page of 40 thumbnails ≈ 10 s) after the URL change emptied the cache.
     e.respondWith(fetch(e.request).then((r) => {
-      if (r.ok && r.type === 'basic') { const copy = r.clone(); caches.open('forkr-img').then((c) => c.put(e.request, copy)).catch(() => {}); }
+      if (signedOut(r)) return forgetPrivate().then(() => r);
+      if (keepable(r)) { const copy = r.clone(); caches.open('forkr-img').then((c) => c.put(e.request, copy)).catch(() => {}); }
       return r;
     }).catch(() => caches.match(e.request).then((hit) => hit || Response.error())));
     return;
@@ -41,7 +55,8 @@ self.addEventListener('fetch', (e) => {
   // App shell: network-first so an online load always runs the current code; the precached copy is
   // only the offline fallback. (Cache-first here served stale JS after deploys until a hard reload.)
   e.respondWith(fetch(e.request).then((r) => {
-    if (r.ok) caches.open(VERSION).then((c) => c.put(e.request, r.clone()));
+    if (signedOut(r)) return forgetPrivate().then(() => r);
+    if (keepable(r)) { const copy = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)).catch(() => {}); }
     return r;
   }).catch(() => caches.match(e.request, { ignoreSearch: true })));
 });

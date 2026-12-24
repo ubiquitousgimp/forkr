@@ -26,7 +26,7 @@ PUB = KEY.public_key()
 @pytest.fixture(autouse=True)
 def jwks(monkeypatch):
     jwk = jwt.PyJWK.from_dict({**jwt.algorithms.RSAAlgorithm.to_jwk(PUB, as_dict=True), "kid": "k1", "alg": "RS256", "use": "sig"})
-    monkeypatch.setattr(auth, "_JWKS", {"keys": [jwk._jwk_data], "fetched": time.time()})
+    monkeypatch.setattr(auth, "_JWKS", {"keys": [jwk._jwk_data], "fetched": time.time(), "failed": 0.0, "fetching": False})
 
 
 def token(email="alex@example.com", aud="test-aud", kid="k1", exp=None):
@@ -353,6 +353,45 @@ def test_unknown_signing_key_does_not_cost_the_good_keys(client, monkeypatch):
         assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token(kid="nope")}).status_code == 401
     assert len(calls) <= 1, "one refresh attempt at most, however many bad tokens arrive"
     assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 200   # real logins still work
+
+
+def test_a_slow_key_download_holds_nobody_up(client, monkeypatch):
+    """A token with an unknown key id forces one refresh of the signing keys. Requests with a good token must
+    not wait for that download: it runs off the event loop, outside the lock, with the old keys still in use."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+
+    class Slow:
+        def json(self):
+            return {"keys": auth._JWKS["keys"]}
+
+    def get(*a, **kw):
+        started.set(); release.wait(5)
+        return Slow()
+    monkeypatch.setattr(auth.httpx, "get", get); monkeypatch.setattr(auth, "_FORCED", 0.0)
+    out = []
+    t = threading.Thread(target=lambda: out.append(client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token(kid="unknown")}).status_code)); t.start()
+    assert started.wait(5)
+    began = time.time()
+    assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 200
+    assert client.get("/healthz").status_code == 200 and time.time() - began < 2
+    release.set(); t.join()
+    assert out == [401]
+
+
+def test_a_failed_key_download_is_not_tried_again_at_once(client, monkeypatch):
+    import httpx
+    calls = []
+    def down(*a, **k): calls.append(1); raise httpx.ConnectError("no route")
+    monkeypatch.setattr(httpx, "get", down)
+    auth._JWKS["fetched"] = time.time() - auth._JWKS_TTL - 5           # the keys we have are due for a refresh
+    for _ in range(5):
+        assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 200   # the old keys still serve
+    assert len(calls) == 1
+    auth._JWKS["failed"] = time.time() - auth._JWKS_BACKOFF - 1        # a minute later it tries once more
+    assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 200 and len(calls) == 2
+    monkeypatch.setattr(auth, "_JWKS", {"keys": None, "fetched": 0.0, "failed": 0.0, "fetching": False})
+    assert client.get("/api/users/me", headers={"Cf-Access-Jwt-Assertion": token()}).status_code == 503       # no keys at all: closed
 
 
 def test_auth_log_stays_small(client, monkeypatch):

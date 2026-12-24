@@ -25,9 +25,13 @@ def sign_in(c, name="alex", password=PW, **headers):
 
 
 def test_nobody_gets_in_before_a_login_exists(client):
-    for path in ("/", "/index.html", "/js/app.js", "/images/1/card.webp", "/help/import-for-claude.md"):
+    assert logins.count(db.conn()) == 0
+    r = client.get("/")
+    assert r.status_code == 303 and r.headers["location"] == "/login" and not r.content     # the one page: to the sign-in page
+    for path in ("/index.html", "/sw.js", "/manifest.webmanifest", "/js/app.js", "/styles.css", "/icons/icon-192.png",
+                 "/images/1/card.webp", "/help/import-for-claude.md"):
         r = client.get(path)
-        assert r.status_code == 303 and r.headers["location"] == "/login", path
+        assert r.status_code == 401 and "location" not in r.headers and "<" not in r.text, path
     for path in ("/api/users", "/api/users/me", "/api/recipes", "/api/export/data"):
         assert client.get(path).status_code == 401, path
     assert client.post("/api/users", json={"name": "Mallory"}).status_code == 401
@@ -100,7 +104,7 @@ def test_a_browser_form_can_sign_in_and_out(client):
 def test_a_cookie_cannot_be_made_up_or_kept_forever(client, monkeypatch):
     conn = db.conn()
     logins.set_password(conn, "alex", PW); logins.set_password(conn, "sam", PW)
-    token = logins.new_session(conn, "alex")
+    token = logins.new_session("alex", logins.epoch_of(conn, "alex"))
     body, sig = token.rsplit(".", 1)
     assert logins.session_name(conn, token) == "alex"
     forged = [body.replace(".alex.", ".sam.") + "." + sig, body + "." + sig[:-1] + ("A" if sig[-1] != "A" else "B"), body, "", "x" * 400,
@@ -113,9 +117,9 @@ def test_a_cookie_cannot_be_made_up_or_kept_forever(client, monkeypatch):
     client.cookies.set(logins.COOKIE, token)
     assert client.get("/api/users/me").status_code == 200
     # another install's key signs nothing here
-    (config.DATA_DIR / "session.key").write_bytes(b"k" * 32); logins._KEY["key"] = None
+    (config.DATA_DIR / "session.key").write_bytes(b"k" * 32)       # noticed without a restart
     assert logins.session_name(conn, token) is None
-    token = logins.new_session(conn, "alex")
+    token = logins.new_session("alex", logins.epoch_of(conn, "alex"))
     assert logins.session_name(conn, token) == "alex"
     monkeypatch.setattr(config, "SESSION_DAYS", 30)
     real = time.time
@@ -156,9 +160,12 @@ def test_wrong_guesses_pause_the_name(client):
     # and a sweep over thousands of made-up names never loosens the count kept for a real one
     client.cookies.delete(logins.DEVICE)                                                      # a browser that has never signed in
     logins._failures["alex"] = [time.time()] * logins.PER_NAME
-    logins._ghosts.update({f"ghost{i}": [time.time()] for i in range(2500)})
+    logins._ghosts.update({f"ghost{i}": [time.time() - logins.WINDOW - 5] for i in range(2500)})   # tries too old to count
+    logins._ghosts["fresh-ghost"] = [time.time()] * logins.PER_NAME
     sign_in(client, name="another-ghost", password="guess guess guess")
     assert len(logins._ghosts) < 10 and sign_in(client).status_code == 429
+    # a made-up name stays paused through such a sweep exactly as a real one does: the two cannot be told apart
+    assert sign_in(client, name="fresh-ghost", password="guess guess guess").status_code == 429
 
 
 def test_a_burst_of_guesses_counts_like_guesses_one_by_one(client):
@@ -185,7 +192,11 @@ def test_a_burst_of_guesses_counts_like_guesses_one_by_one(client):
             states.append(state)
             if state == "ok":
                 t = threading.Thread(target=lambda n=i: logins.sign_in(db.connect(), "alex", f"guess number {n}", "alex")); t.start(); threads.append(t)
-        assert states.count("ok") == logins.HASHES_AT_ONCE and "busy" in states           # the rest never reached a hash
+        assert states.count("ok") == logins.HASHES_AT_ONCE - logins.KEPT_FOR_KNOWN and "busy" in states   # the rest never reached a hash
+        # the last slot is kept for a browser that has signed in here before: strangers cannot crowd it out
+        known = logins.bucket("alex", logins.new_device("alex"))
+        assert logins.known(known) and logins.begin(known)[0] == "ok" and logins.begin(known)[0] == "busy"
+        logins.cancel(known)
         gate.set(); [t.join() for t in threads]
         assert peak[0] <= logins.HASHES_AT_ONCE
         for _ in range(20):                                                                   # keep going, one after another
@@ -242,7 +253,7 @@ def test_a_huge_sign_in_request_is_refused_unread(client):
 def test_a_login_made_again_does_not_revive_old_cookies(client):
     conn = db.conn()
     logins.set_password(conn, "alex", PW)
-    old = logins.new_session(conn, "alex")
+    old = logins.new_session("alex", logins.epoch_of(conn, "alex"))
     assert logins.remove(conn, "alex") and logins.set_password(conn, "alex", "a brand new password") == "added"
     assert logins.session_name(conn, old) is None
     client.cookies.set(logins.COOKIE, old)
@@ -308,6 +319,108 @@ def test_the_data_download_carries_no_sign_in_secrets(client):
     assert oct((config.DATA_DIR / "session.key").stat().st_mode & 0o777) == "0o600"
 
 
+def test_a_password_change_beats_a_sign_in_already_under_way(client):
+    """The cookie is built from the row whose hash was checked. Someone who knows the old password and has
+    a sign-in in flight while it is being changed gets a cookie that is already dead."""
+    conn = db.conn()
+    logins.set_password(conn, "alex", PW)
+    assert logins.begin("alex")[0] == "ok"
+    name, epoch = logins.sign_in(conn, "alex", PW, "alex")            # the old password was right at this moment...
+    logins.set_password(conn, "alex", "a different password")         # ...and is changed before the cookie is made
+    assert logins.session_name(conn, logins.new_session(name, epoch)) is None
+    assert logins.begin("alex")[0] == "ok"
+    name, epoch = logins.sign_in(conn, "alex", "a different password", "alex")
+    logins.sign_out_everywhere(conn, "alex")
+    assert logins.session_name(conn, logins.new_session(name, epoch)) is None
+    assert logins.begin("alex")[0] == "ok"
+    name, epoch = logins.sign_in(conn, "alex", "a different password", "alex")
+    logins.remove(conn, "alex")
+    assert logins.session_name(conn, logins.new_session(name, epoch)) is None
+
+
+def test_deleting_the_key_file_signs_everyone_out_at_once(client):
+    logins.set_password(db.conn(), "alex", PW)
+    assert sign_in(client).status_code == 303 and client.get("/api/users/me").status_code == 200
+    key = config.DATA_DIR / "session.key"
+    old = key.read_bytes()
+    key.unlink()                                                      # no restart, nothing reset by hand
+    assert client.get("/api/users/me").status_code == 401
+    assert key.exists() and key.read_bytes() != old and (key.stat().st_mode & 0o777) == 0o600
+    assert not [p for p in config.DATA_DIR.iterdir() if p.name.startswith(".session.key")]
+    assert sign_in(client).status_code == 303 and client.get("/api/users/me").status_code == 200
+
+
+def test_a_database_error_does_not_use_up_the_sign_in_slots(client, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    logins.set_password(db.conn(), "alex", PW)
+    real = db.conn
+    state = {"broken": False}
+    monkeypatch.setattr(db, "conn", lambda: (_ for _ in ()).throw(RuntimeError("disk")) if state["broken"] else real())
+    with TestClient(app, base_url=SITE, follow_redirects=False, raise_server_exceptions=False) as c:
+        state["broken"] = True
+        for _ in range(logins.HASHES_AT_ONCE + 2):
+            assert c.post("/api/login", data={"name": "alex", "password": PW}).status_code == 500
+        state["broken"] = False
+        assert logins._hashing == 0 and not logins._pending
+        assert c.post("/api/login", data={"name": "alex", "password": PW}).status_code == 303
+
+
+def test_a_full_house_waits_a_moment_instead_of_turning_people_away(client):
+    """Every hashing slot taken: a sign-in waits up to two seconds for one, and gets in when one frees up."""
+    import threading
+    logins.set_password(db.conn(), "alex", PW)
+    taken = [f"stranger{i}" for i in range(logins.HASHES_AT_ONCE - logins.KEPT_FOR_KNOWN)]
+    assert all(logins.begin(k)[0] == "ok" for k in taken)
+    threading.Timer(0.6, lambda: [logins.cancel(k) for k in taken]).start()
+    began = time.time()
+    assert sign_in(client).status_code == 303 and 0.4 < time.time() - began < 3
+    assert all(logins.begin(k)[0] == "ok" for k in taken)             # and when nothing frees up, it says so
+    busy = sign_in(client, name="sam")
+    assert busy.status_code == 503 and "Busy right now" in busy.text and busy.headers["retry-after"] == "2"
+    [logins.cancel(k) for k in taken]
+
+
+def test_odd_cookies_and_proxies(client):
+    logins.set_password(db.conn(), "alex", PW)
+    # a device cookie with text no signature can contain is ignored, not an error
+    for junk in ("d1.alex.00.\u00e9", "d1.alex.00.\u00c3\u00a9", "d1.alex.00.", "d1..", "d1.alex", "x" * 500, ""):
+        assert logins.bucket("alex", junk) == "alex", junk
+    assert logins.known(logins.bucket("alex", logins.new_device("alex"))) and not logins.known(logins.bucket("sam", logins.new_device("alex")))
+    # an https site whose proxy forgot X-Forwarded-Proto: the browser's own Origin still marks the cookie Secure
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with TestClient(app, base_url="http://forkr.example.test", follow_redirects=False) as c:
+        r = c.post("/api/login", data={"name": "alex", "password": PW}, headers={"Origin": SITE, "Sec-Fetch-Site": "same-origin"})
+        assert r.status_code == 303 and all("secure" in h.lower() for h in r.headers.get_list("set-cookie"))
+    out = client.post("/api/logout")
+    assert out.status_code == 303 and out.headers["location"] == "/login" and "clear-site-data" not in out.headers
+
+
+def test_only_the_page_is_sent_to_the_sign_in_page(client):
+    """A script, image or fetch() that is refused gets 401 with nothing to mistake for its content, whatever
+    the browser says it is fetching. (A service worker would otherwise save the sign-in page under that name.)"""
+    for dest in ("image", "script", "style", "empty", "document", None):
+        h = {"Sec-Fetch-Dest": dest} if dest else {}
+        for path in ("/images/1/card.webp", "/js/app.js", "/sw.js", "/favicon.ico", "/styles.css", "/index.html", "/help/import-for-claude.md"):
+            r = client.get(path, headers=h)
+            assert r.status_code == 401 and "location" not in r.headers and "<form" not in r.text and r.headers["cache-control"] == "no-store", (path, dest)
+        assert client.get("/", headers=h).status_code == 303, dest       # a service worker's re-sent page load says "empty"
+        assert client.get("/?x=1", headers=h).headers["location"] == "/login"
+
+
+def test_the_offline_worker_never_keeps_the_sign_in_page_as_something_else():
+    """web/sw.js, read as text: every place that saves a response first asks keepable(), which refuses a
+    redirected one, and install does not use addAll() (it follows redirects). The real thing is checked in
+    a browser; this catches the rule being dropped in an edit."""
+    import pathlib
+    sw = (pathlib.Path(__file__).resolve().parent.parent / "web" / "sw.js").read_text()
+    code = "\n".join(line for line in sw.splitlines() if not line.strip().startswith("//"))
+    assert "const keepable = (r) => r.ok && r.type === 'basic' && !r.redirected;" in code and "addAll" not in code
+    assert code.count(".put(") == 4 and code.count("if (keepable(r)) {") == 3 and code.count("if (!keepable(r)) throw") == 1
+    assert code.count("if (signedOut(r)) return forgetPrivate()") == 3
+
+
 def test_sign_in_switched_off_only_answers_on_this_machine(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
@@ -336,3 +449,8 @@ def test_the_default_is_the_sign_in_page_never_open():
     assert subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip() == "password"
     bad = subprocess.run([sys.executable, "-c", code], env={**env, "FORKR_AUTH": "none"}, capture_output=True, text=True)
     assert bad.returncode != 0 and "FORKR_AUTH must be" in bad.stderr
+    # switching sign-in off takes a second, deliberate setting, however the app is started
+    off = subprocess.run([sys.executable, "-c", code], env={**env, "FORKR_AUTH": "off"}, capture_output=True, text=True)
+    assert off.returncode != 0 and "FORKR_NO_SIGNIN_OK=yes" in off.stderr
+    sure = subprocess.run([sys.executable, "-c", code], env={**env, "FORKR_AUTH": "off", "FORKR_NO_SIGNIN_OK": "yes"}, capture_output=True, text=True)
+    assert sure.returncode == 0 and sure.stdout.strip() == "off"

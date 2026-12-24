@@ -73,7 +73,7 @@ Serve do; nginx needs `proxy_set_header Host $host;` and `proxy_set_header X-For
 
 **Not a way to run it for people: `FORKR_AUTH=off`.** No sign-in at all, for trying the app on the machine
 it runs on. It turns away requests not addressed to `localhost` or that came through a proxy, but whoever
-can reach the port can get around that. The container refuses to start this way unless
+can reach the port can get around that. The app refuses to start this way unless
 `FORKR_NO_SIGNIN_OK=yes` is set too.
 
 ## Step 3: run it

@@ -57,6 +57,11 @@ FLARESOLVERR_URL = os.environ.get("FORKR_FLARESOLVERR", "").rstrip("/") or None
 AUTH_MODE = os.environ.get("FORKR_AUTH", "password").strip().lower()
 if AUTH_MODE not in ("password", "access", "off"):
     raise SystemExit('FORKR_AUTH must be "password", "access" or "off"')
+if AUTH_MODE == "off" and os.environ.get("FORKR_NO_SIGNIN_OK", "") != "yes":
+    # The localhost check in auth.py cannot see a proxy that does not announce itself, so switching sign-in
+    # off takes a second, deliberate setting wherever the app is started from (not only in the container).
+    raise SystemExit("FORKR_AUTH=off switches sign-in off: anyone who can reach this port can read and change everything.\n"
+                     "It is for development on your own machine. If that is what this is, also set FORKR_NO_SIGNIN_OK=yes.")
 SESSION_DAYS = int(os.environ.get("FORKR_SESSION_DAYS", "30"))   # how long a password sign-in lasts
 ACCESS_TEAM = os.environ.get("FORKR_ACCESS_TEAM", "")    # <team>.cloudflareaccess.com
 ACCESS_AUD = os.environ.get("FORKR_ACCESS_AUD", "")
